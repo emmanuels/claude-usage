@@ -117,6 +117,8 @@ check(rot.expiresAt == t0.addingTimeInterval(3600), "expiresAt recomputed")
 let keptOther = (rotObj["other"] as? [String: Any])?["keep"] as? Bool == true
 let keptSub = ((rot.raw["claudeAiOauth"] as? [String: Any])?["subscriptionType"] as? String) == "max"
 check(keptOther && keptSub, "other fields kept")
+check(rot.isNewer(than: creds) && !creds.isNewer(than: rot), "Claude Code's renewed login is newer than our copy")
+check(!creds.isNewer(than: creds), "same login is not newer")
 
 print(failures == 0 ? "ALL TESTS PASSED" : "\(failures) FAILURE(S)")
 exit(failures == 0 ? 0 : 1)

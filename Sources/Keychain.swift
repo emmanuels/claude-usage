@@ -12,6 +12,11 @@ struct ClaudeCodeCredentials {
 
     var hasProfileScope: Bool { scopes.contains("user:profile") }
 
+    /// True when `other` holds a different, later-expiring login: Claude Code renewed (or re-signed in) since we copied it.
+    func isNewer(than other: ClaudeCodeCredentials) -> Bool {
+        accessToken != other.accessToken && (expiresAt ?? .distantPast) > (other.expiresAt ?? .distantPast)
+    }
+
     func isExpiring(within seconds: TimeInterval, now: Date = Date()) -> Bool {
         guard let e = expiresAt else { return false }
         return e.timeIntervalSince(now) < seconds
@@ -51,14 +56,22 @@ enum Keychain {
     static let ownAccount = "session"
     static let legacyService = "ClaudeUsageBar"   // items stored before the app was renamed ClaudeUsage
 
-    /// The app's own copy of the session. Claude Code's item is read once to bootstrap it and never written:
-    /// modifying that item changes its access list and makes Claude Code's `security` tool prompt at every launch.
+    /// The freshest login: the app's own copy, or Claude Code's when Claude Code has renewed it since (refresh tokens are
+    /// single-use, so once Claude Code renews, our copy's refresh token is dead and only Claude Code's login works).
+    /// Claude Code's item is read but never written: modifying it changes its access list and makes Claude Code's
+    /// `security` tool prompt at every launch.
     static func credentials() -> ClaudeCodeCredentials? {
-        if let data = read(service: ownService, account: ownAccount), let c = ClaudeCodeCredentials.parse(data) { return c }
+        let own = read(service: ownService, account: ownAccount).flatMap(ClaudeCodeCredentials.parse)
         guard let data = read(service: claudeCodeService, account: NSUserName()),
-              let c = ClaudeCodeCredentials.parse(data) else { return nil }
+              let cc = ClaudeCodeCredentials.parse(data) else { return own }
+        if let own = own, !cc.isNewer(than: own) { return own }
         writeCredentials(data)
-        return c
+        return cc
+    }
+
+    /// Claude Code's login as it is now, without touching the app's copy.
+    static func claudeCodeCredentials() -> ClaudeCodeCredentials? {
+        read(service: claudeCodeService, account: NSUserName()).flatMap(ClaudeCodeCredentials.parse)
     }
 
     /// Replaces the app's copy. Delete-then-add so an item left by an older SecItem-based version gets the new access list.
