@@ -26,7 +26,8 @@ enum FetchError: Error {
     }
 }
 
-/// Talks to the Anthropic OAuth API with Claude Code's own login, refreshing it when it expires.
+/// Talks to the Anthropic OAuth API with Claude Code's own login, refreshing it when it expires
+/// and following Claude Code whenever it renews the login on its own.
 final class UsageFetcher {
     static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
     static let tokenURL = URL(string: "https://platform.claude.com/v1/oauth/token")!
@@ -93,6 +94,12 @@ final class UsageFetcher {
     private func refresh(_ creds: ClaudeCodeCredentials,
                          completion: @escaping (Result<ClaudeCodeCredentials, FetchError>) -> Void) {
         guard let refreshToken = creds.refreshToken else { return completion(.failure(.unauthorized)) }
+        // Claude Code may have renewed since we read the Keychain: its fresh token beats spending (and losing) ours.
+        if let cc = Keychain.claudeCodeCredentials(), cc.isNewer(than: creds), !cc.isExpiring(within: 120),
+           let fresh = Keychain.credentials(), fresh.accessToken == cc.accessToken {
+            Log.write("Using Claude Code's renewed login")
+            return DispatchQueue.main.async { completion(.success(fresh)) }
+        }
         var req = URLRequest(url: Self.tokenURL)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -109,6 +116,15 @@ final class UsageFetcher {
             }
             guard (200..<300).contains(http.statusCode), let access = obj["access_token"] as? String else {
                 Log.write("Refresh HTTP \(http.statusCode): \(String(data: data, encoding: .utf8) ?? "")")
+                // 400/401 (invalid_grant): our refresh token was already used, typically by Claude Code renewing its
+                // own login. Drop our copy so the next read takes Claude Code's current login instead of this dead one.
+                if http.statusCode == 400 || http.statusCode == 401 {
+                    Keychain.forgetOwnSession()
+                    if let cc = Keychain.credentials(), cc.accessToken != creds.accessToken, !cc.isExpiring(within: 120) {
+                        Log.write("Switched to Claude Code's current login")
+                        return done(.success(cc))
+                    }
+                }
                 return done(.failure(.refreshFailed("HTTP \(http.statusCode)")))
             }
             let expiresIn = (obj["expires_in"] as? Double) ?? 3600
